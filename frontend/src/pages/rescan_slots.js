@@ -5,7 +5,7 @@
   "title": "计量并预约返扫时段",
   "module": "页段返扫值班单",
   "caption": "页段返扫值班单",
-  "detail": "Poisson 回归按页数估计复扫工作量。实际返扫对象仍取逐页异常清单。",
+  "detail": "Poisson 回归按页数估计复扫工作量。同册同进页方式的几段可共用一张预约单，各段独立计数、以已知坏页为下限，合算九成覆盖的最短台时。",
   "path": "/rescan_slots",
   "columns": [
     {
@@ -13,8 +13,8 @@
       "label": "编号"
     },
     {
-      "name": "check_ref",
-      "label": "页序清点号"
+      "name": "checks",
+      "label": "共用页段"
     },
     {
       "name": "bench",
@@ -37,8 +37,16 @@
       "label": "逐页待返扫表"
     },
     {
+      "name": "segments",
+      "label": "逐段预测"
+    },
+    {
       "name": "estimate",
       "label": "预算坏页数"
+    },
+    {
+      "name": "planned",
+      "label": "九成计划页数"
     },
     {
       "name": "state",
@@ -58,13 +66,13 @@
       "path": "/rescan_slots/estimate-count",
       "fields": [
         {
-          "name": "check_ref",
-          "label": "清点号",
-          "kind": "text",
-          "initial": "QC-101"
+          "name": "check_refs",
+          "label": "共用清点号清单",
+          "kind": "json",
+          "initial": ["QC-101", "QC-102"]
         }
       ],
-      "help": "按历史曝光页数加权并保留末段验证。",
+      "help": "同段须同册同进页方式。各段独立计数、以已知坏页为下限，合算九成覆盖的最短台时。",
       "roles": [
         "operator",
         "reviewer"
@@ -110,10 +118,10 @@
           "name": "finish_at",
           "label": "结束分钟",
           "kind": "int",
-          "initial": 635
+          "initial": 660
         }
       ],
-      "help": "值班台时须覆盖预测向上取整与已知坏页中的较大值。",
+      "help": "值班台时须覆盖各段合算的九成计划页数。",
       "roles": [
         "reviewer"
       ],

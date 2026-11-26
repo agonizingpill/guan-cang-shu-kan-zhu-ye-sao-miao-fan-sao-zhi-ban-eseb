@@ -11,7 +11,7 @@ from domain.page_receipts_model import page_receipts
 
 def estimate_count(conn, user, data):
     from domain.page_operations import schedule_payload
-    return submit(user,schedule_payload(conn,data.check_ref))
+    return submit(user,schedule_payload(conn,data.check_refs))
 
 
 def book_slot(conn, user, data):

@@ -5,7 +5,7 @@
   "title": "逐页新图交割",
   "module": "逐页返扫交割",
   "caption": "逐页返扫交割",
-  "detail": "逐页核对原馆藏页和 TIFF 新图。缺一页、混入另一页段或同一页交两次都不能销号。",
+  "detail": "逐段核齐原馆藏页和 TIFF 新图。缺一页、混入另一页段或同一页交两次都不能销号。每段签收后按累计实扫与余段原预测重算台时，多出的尾段随签收一并释放。",
   "path": "/page_receipts",
   "columns": [
     {
@@ -15,6 +15,10 @@
     {
       "name": "slot",
       "label": "已预约值班单"
+    },
+    {
+      "name": "check_ref",
+      "label": "签收页段"
     },
     {
       "name": "mapped_pages",
@@ -50,6 +54,12 @@
           "initial": "RS-101"
         },
         {
+          "name": "check_ref",
+          "label": "签收段号",
+          "kind": "text",
+          "initial": "QC-101"
+        },
+        {
           "name": "mapped_pages",
           "label": "页码和新 TIFF",
           "kind": "json",
@@ -69,7 +79,7 @@
           ]
         }
       ],
-      "help": "核对实际返扫页与命名清单，保存页映射哈希。",
+      "help": "核齐本段已知坏页与命名清单，保存页映射哈希；重试同一交割号取回原凭证，不重复释放台时。",
       "roles": [
         "reviewer"
       ],

@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from core.records import get, insert, need, update
 from domain.folio_checks_model import folio_checks
+from domain.learning import plan_pages
 from domain.page_receipts_model import page_receipts
 from domain.rescan_slots_model import rescan_slots
 from domain.scan_benches_model import scan_benches
@@ -53,16 +54,19 @@ def change_access(conn, data):
     return update(conn, scan_benches, data.code, ready=data.ready)
 
 
-def schedule_payload(conn, code):
-    check = get(conn, folio_checks, code)
-    book = get(conn, volumes, check['volume'])
+def schedule_payload(conn, codes):
+    need(len(set(codes))==len(codes), '页段清单不能重复')
+    checks = [get(conn, folio_checks, code) for code in codes]
+    book = get(conn, volumes, checks[0]['volume'])
     need(book['state']=='在台', '仅在台页段可安排返扫')
-    need(bool(check['faults']), '干净页段无需预约返扫')
+    need(all(check['volume']==book['code'] for check in checks), '共用一张预约单的页段须同属一册')
+    need(all(check['feed']==checks[0]['feed'] for check in checks), '共用一张预约单的页段须同一进页方式')
+    need(all(bool(check['faults']) for check in checks), '干净页段无需预约返扫')
     query = select(folio_checks).join(volumes, folio_checks.c.volume==volumes.c.code).where(
         volumes.c.state=='闭卷').order_by(folio_checks.c.volume, folio_checks.c.first)
     rows = [dict(row) for row in conn.execute(query).mappings()]
     need(len(rows)>=12 and sum(len(row['faults']) for row in rows[:-6])>0, '闭卷参考不足以估计页序问题')
-    return {'check':check, 'history':rows}
+    return {'checks':checks, 'history':rows}
 
 
 def reserve(conn, data, task):
@@ -73,38 +77,72 @@ def reserve(conn, data, task):
         day = None
     need(day is not None and day.isoformat()==data.day, '值班日期须为 YYYY-MM-DD')
     bench = get(conn, scan_benches, data.bench, lock=True)
-    check = get(conn, folio_checks, task['input']['check']['code'], lock=True)
-    need(bench['ready'] and bench['feed']==check['feed'], '扫描台须启用且允许该进页方式')
-    need(bench['opening']<=data.begin_at<data.finish_at<=bench['closing'], '选定的台时必须在当班开放窗口内')
     model = task['result']
-    pages = [item['page'] for item in check['faults']]
-    need(data.finish_at-data.begin_at>=bench['one_page']*max(len(pages),model['planned_pages']), '台时不足以返扫')
-    exists = select(rescan_slots.c.code).where(rescan_slots.c.check_ref==check['code']).with_for_update()
-    need(conn.execute(exists).scalar() is None, '该页段已有返扫预约')
+    segments = model['segments']
+    planned = model['planned_pages']
+    checks = {code: get(conn, folio_checks, code, lock=True)
+              for code in sorted(segment['check'] for segment in segments)}
+    need(bench['ready'] and all(check['feed']==bench['feed'] for check in checks.values()),
+         '扫描台须启用且允许该进页方式')
+    need(bench['opening']<=data.begin_at<data.finish_at<=bench['closing'], '选定的台时必须在当班开放窗口内')
+    need(data.finish_at-data.begin_at>=bench['one_page']*planned, '台时不足以覆盖九成计划页数')
+    pages = []
+    for segment in segments:
+        known = sorted(item['page'] for item in checks[segment['check']]['faults'])
+        need(segment['pages']==known and segment['known']==len(known), '预测凭证与页段现状不符，请重新估算')
+        pages += known
+    for row in conn.execute(select(rescan_slots.c.code, rescan_slots.c.checks)).mappings():
+        shared = sorted(set(row['checks']) & set(checks))
+        if shared:
+            need(False, f"页段 {shared[0]} 已随 {row['code']} 预约")
     clashes = select(rescan_slots.c.code).where(
         rescan_slots.c.bench==bench['code'], rescan_slots.c.day==data.day,
         rescan_slots.c.begin_at<data.finish_at, rescan_slots.c.finish_at>data.begin_at).limit(1).with_for_update()
     need(conn.execute(clashes).scalar() is None, '扫描台已被预约，请选其他时隙')
-    return insert(conn, rescan_slots, **data.model_dump(), check_ref=check['code'], pages=pages,
-                  estimate=model['expected_count'], state='已预约')
+    return insert(conn, rescan_slots, **data.model_dump(), checks=[segment['check'] for segment in segments],
+                  pages=sorted(pages), segments=segments, estimate=model['expected_count'],
+                  planned=planned, state='已预约')
 
 
 def receive_pages(conn, user, data):
     volume_code(data.code)
+    prior = conn.execute(select(page_receipts).where(page_receipts.c.code==data.code)).mappings().first()
+    if prior is not None:
+        return dict(prior)
+    slot = get(conn, rescan_slots, data.slot)
+    bench = get(conn, scan_benches, slot['bench'], lock=True)
     slot = get(conn, rescan_slots, data.slot, lock=True)
     need(slot['state']=='已预约', '只有已预约且未交割的值班单可签收')
-    check = get(conn, folio_checks, slot['check_ref'])
+    need(data.check_ref in slot['checks'], '该页段不属于这张预约单')
+    done = {row['check_ref']: row for row in conn.execute(
+        select(page_receipts).where(page_receipts.c.slot==slot['code'])).mappings()}
+    need(data.check_ref not in done, '该页段已签收交割')
+    check = get(conn, folio_checks, data.check_ref)
     mapping = data.mapped_pages
     need(isinstance(mapping,list) and all(
         isinstance(item,dict) and set(item)=={'page','asset'} and type(item['page']) is int
         for item in mapping), '逐页清单须列出原页号和新图编号')
     mapping = sorted(mapping,key=lambda item:item['page'])
-    need([item['page'] for item in mapping]==slot['pages'], '交割必须完整匹配逐页清单')
+    got = [item['page'] for item in mapping]
+    need(len(set(got))==len(got), '同一页号不能重复交割')
+    need(all(check['first']<=page<=check['last'] for page in got), '交割页号须落在本段页码范围内')
+    known = sorted(item['page'] for item in check['faults'])
+    need(all(page in got for page in known), '交割必须核齐本段全部已知坏页')
     for item in mapping:
         expected = f"{check['volume']}-{slot['code']}-P{item['page']:04}.tif"
         need(item['asset']==expected, '新图编号必须引用同一馆藏、值班单和原页号')
-    receipt = insert(conn, page_receipts, code=data.code, slot=slot['code'], mapped_pages=mapping,
-                     checked_by=user['sub'],
+    receipt = insert(conn, page_receipts, code=data.code, slot=slot['code'], check_ref=data.check_ref,
+                     mapped_pages=mapping, checked_by=user['sub'],
                      receipt_hash=sha256(json.dumps(mapping,sort_keys=True).encode()).hexdigest())
-    update(conn, rescan_slots, slot['code'], state='已交割')
+    actual = sum(len(row['mapped_pages']) for row in done.values())+len(mapping)
+    remaining = [segment for segment in slot['segments']
+                 if segment['check']!=data.check_ref and segment['check'] not in done]
+    finish = slot['begin_at']+bench['one_page']*(actual+plan_pages(remaining))
+    changes = {}
+    if finish<slot['finish_at']:
+        changes['finish_at'] = finish
+    if not remaining:
+        changes['state'] = '已交割'
+    if changes:
+        update(conn, rescan_slots, slot['code'], **changes)
     return receipt

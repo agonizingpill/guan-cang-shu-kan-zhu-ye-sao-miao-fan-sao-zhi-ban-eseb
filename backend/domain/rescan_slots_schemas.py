@@ -1,10 +1,12 @@
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, FiniteFloat, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+segment = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 
 class EstimateCount(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    check_ref: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    check_refs: Annotated[list[segment], Field(min_length=1, max_length=12)]
 
 
 class BookSlot(BaseModel):
